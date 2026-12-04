@@ -256,7 +256,7 @@ if ( ! function_exists( 'aioic_buddyforms_parent_is_active' ) ) {
 	                'value' => $required,
 	                'id'    => "buddyforms_options[form_fields][" . $field_id . "][required]"
 	            ) );
-				if(affiliate_wp_is_active()){
+				if ( aioic_buddyforms_affiliate_wp_is_active() ) {
 					$activate_affiliate_integration                             = isset( $buddyforms[ $form_slug ]['form_fields'][ $field_id ]['activate'] ) ? $buddyforms[ $form_slug ]['form_fields'][ $field_id ]['activate'] : 'false';
 					$form_fields['affiliate']['activate'] = new Element_Checkbox( '<b>' . __( 'Affiliate Wp', 'buddyforms' ) . '</b>', "buddyforms_options[form_fields][" . $field_id . "][activate]", array( 'activate' => '<b>' . __( 'This Form will include the information of the Affiliate ID', 'buddyforms' ) . '</b>' ), array(
 						'value' => $activate_affiliate_integration,
@@ -272,15 +272,50 @@ if ( ! function_exists( 'aioic_buddyforms_parent_is_active' ) ) {
 		return $form_fields;
 	}
 
-	function affiliate_wp_is_active() {
-		$active_plugins_basenames = get_option( 'active_plugins' );
-		foreach ( $active_plugins_basenames as $plugin_basename ) {
-			if ( 0 === strpos( $plugin_basename, 'affiliate-wp/' )) {
-				return true;
+	/**
+	 * Whether AffiliateWP is running. Checks the function this add-on calls, so it also works
+	 * when AffiliateWP is network activated or installed in another folder.
+	 *
+	 * @return bool
+	 */
+	function aioic_buddyforms_affiliate_wp_is_active() {
+		return function_exists( 'affwp_get_affiliate_id' );
+	}
+
+	/**
+	 * The invite code field of a form, found by its type: forms built with version 1.0 use the
+	 * slug "invite_codes", later ones "tk_invite_code".
+	 *
+	 * @param string $form_slug Form slug.
+	 *
+	 * @return array|false The field, or false when the form has none.
+	 */
+	function aioic_buddyforms_get_invite_code_field( $form_slug ) {
+		global $buddyforms;
+
+		if ( empty( $form_slug ) || empty( $buddyforms[ $form_slug ]['form_fields'] ) || ! is_array( $buddyforms[ $form_slug ]['form_fields'] ) ) {
+			return false;
+		}
+
+		foreach ( $buddyforms[ $form_slug ]['form_fields'] as $field ) {
+			if ( isset( $field['type'], $field['slug'] ) && 'invite_codes' === $field['type'] && '' !== $field['slug'] ) {
+				return $field;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * The invite code submitted in the invite code field of a form.
+	 *
+	 * @param array $form_field Invite code field.
+	 *
+	 * @return string Empty when no code was submitted.
+	 */
+	function aioic_buddyforms_get_submitted_code( $form_field ) {
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- BuddyForms verifies the form nonce before it validates or redirects.
+		return isset( $_POST[ $form_field['slug'] ] ) && is_string( $_POST[ $form_field['slug'] ] ) ? sanitize_key( wp_unslash( $_POST[ $form_field['slug'] ] ) ) : '';
 	}
 
 
@@ -314,7 +349,7 @@ if ( ! function_exists( 'aioic_buddyforms_parent_is_active' ) ) {
 	            }
 				$form->addElement( new Element_Textbox( $customfield['name'], $customfield['slug'], $params) );
 
-				if(affiliate_wp_is_active()){
+				if ( aioic_buddyforms_affiliate_wp_is_active() ) {
 
 
 				$checkbox_affiliate =	new Element_Checkbox( '<b>' . __( '', 'buddyforms' ) . '</b>', "buddyforms_options[form_fields][" . $field_id . "][activate]", array( 'activate' => '<b>' . __( '', 'buddyforms' ) . '</b>' ), array(
@@ -356,76 +391,94 @@ if ( ! function_exists( 'aioic_buddyforms_parent_is_active' ) ) {
 	add_filter( 'buddyforms_form_custom_validation', 'all_in_one_invite_codes_buddyforms_server_validation', 2, 2 );
 	add_filter( 'buddyforms_after_save_post_redirect','all_in_one_invite_codes_buddyforms_affiliate_redirect',999,1 );
 
-	function all_in_one_invite_codes_buddyforms_affiliate_redirect($permalink){
+	/**
+	 * With AffiliateWP, send the visitor to the registration page with the invite code and the
+	 * affiliate referral of the member who created the code.
+	 *
+	 * Only for forms with an invite code field, and only when the code belongs to an affiliate:
+	 * every other form keeps its own redirect.
+	 *
+	 * @param string $permalink Redirect URL set in the form.
+	 *
+	 * @return string
+	 */
+	function all_in_one_invite_codes_buddyforms_affiliate_redirect( $permalink ) {
+		if ( ! aioic_buddyforms_affiliate_wp_is_active() ) {
+			return $permalink;
+		}
 
-		if(affiliate_wp_is_active()){
-		$tk_invite_code = sanitize_key( trim( $_POST['tk_invite_code'] ) );
-		$args = array(
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- BuddyForms verifies the form nonce before it redirects.
+		$form_slug  = isset( $_POST['form_slug'] ) && is_string( $_POST['form_slug'] ) ? sanitize_title( wp_unslash( $_POST['form_slug'] ) ) : '';
+		$form_field = aioic_buddyforms_get_invite_code_field( $form_slug );
+		if ( ! $form_field ) {
+			return $permalink;
+		}
 
-			'posts_per_page' => - 1,
-			'post_type'      => 'tk_invite_codes', //you can use also 'any'
-			'orderby' => 'post_author',
-			'order' => 'ASC'
+		$tk_invite_code = aioic_buddyforms_get_submitted_code( $form_field );
+		if ( '' === $tk_invite_code ) {
+			return $permalink;
+		}
+
+		// Only the id: the query must not change the global post, which register_url filters can read.
+		$code_ids = get_posts(
+			array(
+				'post_type'      => 'tk_invite_codes',
+				'posts_per_page' => 1,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- The code is stored only as post meta; one post at most.
+				'meta_query'     => array(
+					array(
+						'key'   => 'tk_all_in_one_invite_code',
+						'value' => $tk_invite_code,
+					),
+				),
+			)
 		);
-		$the_query = new WP_Query( $args );
-		if ( $the_query->have_posts() ) {
-
-			while ( $the_query->have_posts() ) : $the_query->the_post();
-				$all_in_one_invite_code = get_post_meta( get_the_ID(), 'tk_all_in_one_invite_code', true );
-
-
-
-				if ( $tk_invite_code == $all_in_one_invite_code ) {
-					$author_id =  (int)$the_query->post->post_author;
-					break;		
-				}
-
-
-
-
-			endwhile;
+		$author_id = $code_ids ? (int) get_post_field( 'post_author', $code_ids[0] ) : 0;
+		if ( ! $author_id ) {
+			return $permalink;
 		}
 
-		$buddypress_active = false;
-	        if(function_exists('bp_is_active')){
-	            $buddypress_active = true;
-	        }
-		$affiliate_id = affwp_get_affiliate_id($author_id);
-		if ($buddypress_active || !all_in_one_invite_codes_is_default_registration() ){
-			$invite_link = wp_registration_url() . '?ref='.$affiliate_id.'&invite_code=' . $tk_invite_code . '';
-		}
-		else{
-			$invite_link = wp_registration_url() . '&invite_code=' . $tk_invite_code . '';
+		$affiliate_id = affwp_get_affiliate_id( $author_id );
+		if ( empty( $affiliate_id ) ) {
+			return $permalink;
 		}
 
-		return $invite_link;
-
-		}
-
-		return $permalink;
-
+		return add_query_arg(
+			array(
+				'ref'         => (int) $affiliate_id,
+				'invite_code' => $tk_invite_code,
+			),
+			wp_registration_url()
+		);
 	}
 
 	function all_in_one_invite_codes_buddyforms_server_validation( $valid, $form_slug ) {
 		global $buddyforms;
 
-		$form_field = buddyforms_get_form_field_by_slug( $form_slug, 'tk_invite_code' );
+		$form_field = aioic_buddyforms_get_invite_code_field( $form_slug );
 		if ( $form_field ) {
+			$tk_invite_code = aioic_buddyforms_get_submitted_code( $form_field );
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- BuddyForms verifies the form nonce before it validates.
+			$user_email = isset( $_POST['user_email'] ) && is_string( $_POST['user_email'] ) ? sanitize_email( wp_unslash( $_POST['user_email'] ) ) : '';
 
-			$result = all_in_one_invite_codes_validate_code( $_POST[ $form_field['slug'] ], $_POST[ 'user_email' ], 'register' );
+			$result = all_in_one_invite_codes_validate_code( $tk_invite_code, $user_email, 'register' );
 
 			if ( isset( $result['error'] ) ) {
-
-				//Form::setError( 'buddyforms_form_' . $form_slug, $result['error'], $form_field['name'] );
 				$global_error = ErrorHandler::get_instance();
-				$global_error->add_error( new BuddyForms_Error( 'buddyforms_form_' . $form_slug, $result['error'], 'invite_codes', $form_slug ) );
+				$global_error->add_error( new BuddyForms_Error( 'buddyforms_form_' . $form_slug, $result['error'], isset( $form_field['name'] ) ? $form_field['name'] : $form_field['slug'], $form_slug ) );
 
 				return false;
 			}
 
-
+			// All in One Invite Codes marks the code as used from tk_invite_code when the user
+			// registers. Forms built with version 1.0 send it as invite_codes.
+			if ( 'tk_invite_code' !== $form_field['slug'] ) {
+				$_POST['tk_invite_code'] = $tk_invite_code;
+			}
 		}
 
-		return true;
+		return $valid;
 	}
 }
