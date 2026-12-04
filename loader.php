@@ -257,12 +257,17 @@ if ( ! function_exists( 'aioic_buddyforms_parent_is_active' ) ) {
 	                'id'    => "buddyforms_options[form_fields][" . $field_id . "][required]"
 	            ) );
 				if ( aioic_buddyforms_affiliate_wp_is_active() ) {
-					$activate_affiliate_integration                             = isset( $buddyforms[ $form_slug ]['form_fields'][ $field_id ]['activate'] ) ? $buddyforms[ $form_slug ]['form_fields'][ $field_id ]['activate'] : 'false';
-					$form_fields['affiliate']['activate'] = new Element_Checkbox( '<b>' . __( 'Affiliate Wp', 'buddyforms' ) . '</b>', "buddyforms_options[form_fields][" . $field_id . "][activate]", array( 'activate' => '<b>' . __( 'This Form will include the information of the Affiliate ID', 'buddyforms' ) . '</b>' ), array(
-						'value' => $activate_affiliate_integration,
-						'id'    => "buddyforms_options[form_fields][" . $field_id . "][activate]",
-						'hidden'=>true
-					) );
+					$activate_affiliate_integration       = isset( $buddyforms[ $form_slug ]['form_fields'][ $field_id ]['activate'] ) ? $buddyforms[ $form_slug ]['form_fields'][ $field_id ]['activate'] : 'false';
+					$form_fields['affiliate']['activate'] = new Element_Checkbox(
+						'<b>' . __( 'AffiliateWP', 'all-in-one-invite-codes-buddyforms' ) . '</b>',
+						'buddyforms_options[form_fields][' . $field_id . '][activate]',
+						array( 'activate' => '<b>' . __( 'Redirect to the registration page with the affiliate referral', 'all-in-one-invite-codes-buddyforms' ) . '</b>' ),
+						array(
+							'value'     => $activate_affiliate_integration,
+							'id'        => 'buddyforms_options[form_fields][' . $field_id . '][activate]',
+							'shortDesc' => __( 'After the form is submitted, a visitor whose invite code was created by an affiliate goes to the registration page with that affiliate\'s referral and the invite code, instead of the redirect set in the form.', 'all-in-one-invite-codes-buddyforms' ),
+						)
+					);
 				}
 
 				break;
@@ -348,18 +353,6 @@ if ( ! function_exists( 'aioic_buddyforms_parent_is_active' ) ) {
 	                $params['required']  = $customfield['required'];
 	            }
 				$form->addElement( new Element_Textbox( $customfield['name'], $customfield['slug'], $params) );
-
-				if ( aioic_buddyforms_affiliate_wp_is_active() ) {
-
-
-				$checkbox_affiliate =	new Element_Checkbox( '<b>' . __( '', 'buddyforms' ) . '</b>', "buddyforms_options[form_fields][" . $field_id . "][activate]", array( 'activate' => '<b>' . __( '', 'buddyforms' ) . '</b>' ), array(
-						'value' => 'activate',
-						'id'    => "buddyforms_options[form_fields][" . $field_id . "][activate]",
-						'style'=>"display:none"
-					) );
-
-					$form->addElement($checkbox_affiliate);
-				}
 				break;
 		}
 
@@ -395,8 +388,8 @@ if ( ! function_exists( 'aioic_buddyforms_parent_is_active' ) ) {
 	 * With AffiliateWP, send the visitor to the registration page with the invite code and the
 	 * affiliate referral of the member who created the code.
 	 *
-	 * Only for forms with an invite code field, and only when the code belongs to an affiliate:
-	 * every other form keeps its own redirect.
+	 * Only when the invite code field has the AffiliateWP option checked in the form builder and
+	 * the code belongs to an affiliate: every other form keeps its own redirect.
 	 *
 	 * @param string $permalink Redirect URL set in the form.
 	 *
@@ -410,7 +403,7 @@ if ( ! function_exists( 'aioic_buddyforms_parent_is_active' ) ) {
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- BuddyForms verifies the form nonce before it redirects.
 		$form_slug  = isset( $_POST['form_slug'] ) && is_string( $_POST['form_slug'] ) ? sanitize_title( wp_unslash( $_POST['form_slug'] ) ) : '';
 		$form_field = aioic_buddyforms_get_invite_code_field( $form_slug );
-		if ( ! $form_field ) {
+		if ( ! $form_field || empty( $form_field['activate'] ) || ! in_array( 'activate', (array) $form_field['activate'], true ) ) {
 			return $permalink;
 		}
 
